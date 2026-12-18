@@ -61,6 +61,9 @@ def _js_runtime_args():
     deno_local = os.path.join(BASE_DIR, "deno" + EXE)
     if os.path.isfile(deno_local):
         return ["--js-runtimes", f"deno:{deno_local}"]
+    reparado = os.path.join(CONFIG_DIR, "bin", "deno" + EXE)      # lo baja motor_js.py
+    if os.path.isfile(reparado):
+        return ["--js-runtimes", f"deno:{reparado}"]
     if shutil.which("deno"):
         return []
     node = shutil.which("node")

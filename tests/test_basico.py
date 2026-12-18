@@ -246,5 +246,22 @@ class AnclaSeguimiento(unittest.TestCase):
         self.assertEqual(r.ancla, "v")                    # el ancla es una preferencia
 
 
+class MotorJs(unittest.TestCase):
+    def test_deno_roto(self):
+        from videracatch import motor_js
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            roto = os.path.join(d, "deno.exe")
+            with open(roto, "wb") as f:
+                f.write(b"MZ" + b"\0" * 1000)          # un .exe cortado: no arranca
+            self.assertFalse(motor_js.funciona(roto))
+            self.assertFalse(motor_js.funciona(os.path.join(d, "no-existe.exe")))
+
+    def test_pistas(self):
+        from videracatch import motor_js
+        err = "WARNING: [youtube] x: n challenge solving failed: Some (or all) formats may be missing"
+        self.assertTrue(any(k in err for k in motor_js.PISTAS_SIN_MOTOR))
+
+
 if __name__ == "__main__":
     unittest.main()
