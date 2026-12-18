@@ -19,7 +19,7 @@ from tkinter import filedialog
 import customtkinter as ctk
 from PIL import Image, ImageDraw, ImageFilter, ImageOps, ImageTk
 
-from . import __version__, actualizar, cuenta, seguimiento
+from . import __version__, actualizar, cuenta, motor_js, seguimiento
 from . import theme as tema
 from . import ytdlp
 from .config import (APP, CONFIG_DIR, carpeta_musica, FFMPEG, ICONO, NO_WINDOW, TEMP_DIR, WORDMARK_PNG, YTDLP, cargar_config,
@@ -128,6 +128,7 @@ class VideraCatch(ctk.CTk):
         self.ultimo_archivo = None
         self.ultimo_error = ""
         self.error_red = False
+        self.sin_motor = False
         self.forzar_ipv4 = False
         self.reintentando = False
         self.intentos = 0
@@ -332,6 +333,9 @@ class VideraCatch(ctk.CTk):
         self._panel_up = None
         self._bajando_update = False
         self.after(3000, lambda: _hilo(self._hilo_buscar_update))
+        self._reparando_motor = False
+        self._ultimo_link_fallido = None
+        self.after(1500, self._revisar_motor)
         self._login_cancelar = None
         self._foto_cuenta = None
         self._pintar_cuenta()
@@ -3752,6 +3756,39 @@ class VideraCatch(ctk.CTk):
         ipv4 = self.forzar_ipv4
         _hilo(self._hilo_info, url, ruta_json, ipv4)
 
+    # ── Motor de JavaScript (deno) ────────────────────────────────────────
+
+    def _revisar_motor(self, aviso=False):
+        """Revisa (en segundo plano) que deno funcione y, si no, baja uno nuevo.
+        `aviso`: mostrar en el estado lo que pasa (cuando un video falló por esto)."""
+        if self._reparando_motor:
+            return
+        self._reparando_motor = True
+        if aviso:
+            self._estado("Reparando el motor de YouTube (deno)…", TEXT)
+
+        def hilo():
+            resultado = motor_js.revisar()
+            self.cola.put(("llamar", self._motor_revisado, (resultado, aviso)))
+
+        _hilo(hilo)
+
+    def _motor_revisado(self, resultado, aviso):
+        self._reparando_motor = False
+        if resultado == "reparado":
+            self._log("— El motor de YouTube (deno) estaba dañado: se bajó uno nuevo.")
+            self._estado("Se reparó el motor de YouTube. Probá de nuevo.", OK)
+            if self._ultimo_link_fallido:
+                url, self._ultimo_link_fallido = self._ultimo_link_fallido, None
+                if self.e_url.get().strip() == url and not self.descargando:
+                    self._info_url = None
+                    self._buscar_info()                  # vuelve a leer el video solo
+        elif resultado == "falta":
+            self._log("— El motor de YouTube (deno) está dañado y no se pudo bajar otro.")
+            self._estado("Falta el motor de YouTube (deno). Reinstalá VideraCatch desde la página.", ERR)
+        elif aviso:
+            self._estado("")
+
     def _hilo_info(self, url, ruta_json, ipv4):
         try:
             proc = _popen(ytdlp.cmd_info(url, ipv4), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -3773,6 +3810,9 @@ class VideraCatch(ctk.CTk):
         except ValueError:
             datos = None
         if not isinstance(datos, dict):
+            if any(k in (err or "") for k in motor_js.PISTAS_SIN_MOTOR):
+                self.cola.put(("info_error", url, motor_js.PISTAS_SIN_MOTOR[0]))
+                return
             ultima = (err or "").strip().splitlines()[-1:] or [""]
             self.cola.put(("info_error", url, ultima[0]))
             return
@@ -4352,6 +4392,7 @@ class VideraCatch(ctk.CTk):
         self.ultimo_archivo = None
         self.ultimo_error = ""
         self.error_red = False
+        self.sin_motor = False
         self._log("> " + subprocess.list2cmdline(cmd))
         self.progreso.configure(mode="indeterminate", progress_color=tema.SEL)
         self.progreso.start()
@@ -4446,6 +4487,8 @@ class VideraCatch(ctk.CTk):
             return
         if linea.startswith("ERROR"):
             self.ultimo_error = linea
+        if any(k in linea for k in motor_js.PISTAS_SIN_MOTOR):
+            self.sin_motor = True
         if ytdlp.ERROR_RED_RE.search(linea):
             self.error_red = True
         if linea.startswith("FILE "):
@@ -4548,6 +4591,9 @@ class VideraCatch(ctk.CTk):
             self.progreso.set(0)
             if not mensaje and ytdlp.es_error_cookies(self.ultimo_error):
                 mensaje = self._AVISO_COOKIES
+            if not mensaje and self.sin_motor:
+                mensaje = "Falta el motor de YouTube (deno). Se está reparando: probá de nuevo en un momento."
+                self.after(100, self._revisar_motor)
             if not mensaje and any(k in self.ultimo_error for k in ytdlp.PISTAS_DESACTUALIZADO):
                 mensaje = "YouTube cambió algo. Actualizá yt-dlp (botón de arriba)."
             self._estado(mensaje or "Ocurrió un error. Mirá los detalles.", ERR)
@@ -4596,7 +4642,12 @@ class VideraCatch(ctk.CTk):
                 elif tipo == "info_error" and msg[1] == self._info_url:
                     self._info_url = None
                     detalle = msg[2].replace("ERROR: ", "")
-                    if any(k in detalle for k in ytdlp.PISTAS_DESACTUALIZADO):
+                    if detalle in motor_js.PISTAS_SIN_MOTOR:
+                        # No es yt-dlp: falta o está dañado deno. Se repara y se vuelve a leer
+                        detalle = "Falta el motor de YouTube (deno). Reparándolo…"
+                        self._ultimo_link_fallido = msg[1]
+                        self._revisar_motor(aviso=True)
+                    elif any(k in detalle for k in ytdlp.PISTAS_DESACTUALIZADO):
                         detalle = "Actualizá yt-dlp (botón de arriba)."
                     self._reset_video(detalle[:160] or "Error desconocido", ERR)
         except queue.Empty:

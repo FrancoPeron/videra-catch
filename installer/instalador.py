@@ -21,7 +21,9 @@ import struct
 import subprocess
 import sys
 import tarfile
+import tempfile
 import threading
+import time
 import zipfile
 
 APP = "VideraCatch"
@@ -118,17 +120,36 @@ def _rel(nombre):
     return rel if rel and ".." not in rel.split("/") else None
 
 
-def _copiar(src, destino, rel, avance):
+def _copiar(src, destino, rel, avance, tamano=None):
+    """Escribe el archivo con otro nombre y recién al final reemplaza al viejo: si la instalación
+    se corta a la mitad, queda el archivo anterior entero en lugar de uno cortado (que no abre)."""
     os.makedirs(os.path.dirname(destino), exist_ok=True)
+    temporal = destino + ".nuevo"
     try:
-        with open(destino, "wb") as dst:
+        escritos = 0
+        with open(temporal, "wb") as dst:
             while True:
                 bloque = src.read(1 << 20)
                 if not bloque:
                     break
                 dst.write(bloque)
+                escritos += len(bloque)
                 avance(len(bloque))
+        if tamano is not None and escritos != tamano:
+            raise OSError(f"quedó incompleto ({escritos} de {tamano} bytes)")
+        for intento in range(10):                 # el antivirus puede tenerlo tomado un momento
+            try:
+                os.replace(temporal, destino)
+                break
+            except PermissionError:
+                if intento == 9:
+                    raise
+                time.sleep(0.5)
     except OSError as e:
+        try:
+            os.remove(temporal)
+        except OSError:
+            pass
         raise ErrorInstalacion(f"No se pudo copiar {rel}:\n{e}")
 
 
@@ -212,7 +233,8 @@ def instalar(carpeta, escritorio=True, progreso=lambda f: None, portable=False):
                     for m in tar:
                         rel = _rel(m.name) if m.isfile() else None
                         if rel:
-                            _copiar(tar.extractfile(m), os.path.join(carpeta, *rel.split("/")), rel, avance)
+                            _copiar(tar.extractfile(m), os.path.join(carpeta, *rel.split("/")), rel, avance,
+                                    m.size)
         except (lzma.LZMAError, tarfile.TarError, EOFError) as e:
             raise ErrorInstalacion(f"El instalador está dañado: el paquete no se pudo leer.\n{e}")
         if not os.path.isfile(exe):
@@ -416,7 +438,14 @@ def main():
             instalar(carpeta, escritorio=not any(a.upper() == "/NODESKTOP" for a in args),
                      portable=any(a.upper() == "/PORTABLE" for a in args))
         except ErrorInstalacion as e:
-            sys.stderr.write(str(e) + "\n")
+            # Sin ventana no hay dónde mostrarlo: queda anotado para poder ver qué pasó
+            try:
+                carpeta_log = os.path.join(tempfile.gettempdir(), "VideraCatch")
+                os.makedirs(carpeta_log, exist_ok=True)
+                with open(os.path.join(carpeta_log, "instalacion_error.txt"), "w", encoding="utf-8") as f:
+                    f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')}\n{e}\n")
+            except OSError:
+                pass
             sys.exit(1)
         return
     interfaz()
